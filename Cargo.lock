@@ -410,6 +410,7 @@ dependencies = [
  "slab",
  "tokio",
  "tokio-postgres",
+ "tower",
  "tower-service",
  "tracing",
  "url",

@@ -17,6 +17,8 @@ mod rabbitmq;
 mod response;
 mod secrets;
 mod shutdown;
+#[cfg(test)]
+mod test_helpers;
 mod types;
 mod upload;
 

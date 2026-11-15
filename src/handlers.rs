@@ -312,3 +312,70 @@ pub async fn post_events_internal(
 
     get_events_backend(state, user_profile_id, realm_id, args).await
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::test_helpers::{
+        TEST_SHARED_SECRET, make_app_state, make_client_info, post_form, response_json,
+    };
+
+    fn alert_words_notice(user_profile_id: UserId) -> String {
+        json!({
+            "event": {"type": "alert_words", "alert_words": ["boq"]},
+            "users": [user_profile_id],
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn test_notify_tornado() {
+        let (state, _notifications_rx) = make_app_state();
+        let queue_id = state.queues.lock().unwrap().register(make_client_info(11));
+
+        let response = post_form(
+            &state,
+            "/api/internal/notify_tornado",
+            &[
+                ("secret", TEST_SHARED_SECRET),
+                ("data", &alert_words_notice(11)),
+            ],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(response).await,
+            json!({"result": "success", "msg": ""}),
+        );
+
+        let mut queues = state.queues.lock().unwrap();
+        let events = queues.by_id(11, &queue_id).unwrap().queue.peek_events(None);
+        assert_eq!(
+            serde_json::to_value(events).unwrap(),
+            json!([{"id": 0, "type": "alert_words", "alert_words": ["boq"]}]),
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_tornado_wrong_secret() {
+        let (state, _notifications_rx) = make_app_state();
+        let queue_id = state.queues.lock().unwrap().register(make_client_info(11));
+
+        let response = post_form(
+            &state,
+            "/api/internal/notify_tornado",
+            &[
+                ("secret", "wrong-secret"),
+                ("data", &alert_words_notice(11)),
+            ],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let mut queues = state.queues.lock().unwrap();
+        let events = queues.by_id(11, &queue_id).unwrap().queue.peek_events(None);
+        assert!(events.is_empty());
+    }
+}
