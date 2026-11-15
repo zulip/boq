@@ -15,6 +15,36 @@ use crate::debug::print_request_response;
 use crate::handlers;
 use crate::shutdown;
 
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(handlers::get_root))
+        .route(
+            "/api/internal/notify_tornado",
+            post(handlers::post_notify_tornado),
+        )
+        .route(
+            "/json/events",
+            get(handlers::get_events)
+                .delete(handlers::delete_events)
+                .route_layer(middleware::map_request_with_state(
+                    state.clone(),
+                    django_session_auth,
+                )),
+        )
+        .route(
+            "/api/v1/events",
+            get(handlers::get_events)
+                .delete(handlers::delete_events)
+                .route_layer(middleware::map_request_with_state(state.clone(), api_auth)),
+        )
+        .route(
+            "/api/v1/events/internal",
+            post(handlers::post_events_internal),
+        )
+        .with_state(state)
+        .layer(middleware::from_fn(print_request_response))
+}
+
 pub struct AppServer {
     app: Router,
     listener: TcpListener,
@@ -25,33 +55,7 @@ impl AppServer {
     pub async fn new(address: &SocketAddr, state: Arc<AppState>) -> Result<AppServer> {
         let shutdown_rx = state.shutdown_rx.clone();
 
-        let app = Router::new()
-            .route("/", get(handlers::get_root))
-            .route(
-                "/api/internal/notify_tornado",
-                post(handlers::post_notify_tornado),
-            )
-            .route(
-                "/json/events",
-                get(handlers::get_events)
-                    .delete(handlers::delete_events)
-                    .route_layer(middleware::map_request_with_state(
-                        state.clone(),
-                        django_session_auth,
-                    )),
-            )
-            .route(
-                "/api/v1/events",
-                get(handlers::get_events)
-                    .delete(handlers::delete_events)
-                    .route_layer(middleware::map_request_with_state(state.clone(), api_auth)),
-            )
-            .route(
-                "/api/v1/events/internal",
-                post(handlers::post_events_internal),
-            )
-            .with_state(state)
-            .layer(middleware::from_fn(print_request_response));
+        let app = router(state);
 
         let listener = TcpListener::bind(address).await?;
         tracing::info!("listening on {address}", address = listener.local_addr()?);
