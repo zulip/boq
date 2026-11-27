@@ -32,7 +32,7 @@ use crate::app_state::AppState;
 use crate::avatar::AvatarSettings;
 use crate::notification_sender::{NotificationSender, run_publisher};
 use crate::queues::Queues;
-use crate::rabbitmq::RabbitMQ;
+use crate::rabbitmq::{RABBITMQ_PORT, RabbitMQ, RabbitMQConfig};
 use crate::secrets::Secrets;
 
 #[derive(Parser)]
@@ -83,14 +83,15 @@ async fn main() -> Result<()> {
         tokio_postgres::NoTls,
     )?;
 
-    let rabbitmq = RabbitMQ::connect(
-        args.rabbitmq_host,
-        args.rabbitmq_user,
-        rabbitmq_password,
-        &args.rabbitmq_notify_queue,
-    )
-    .await
-    .with_context(|| "failed to connect to RabbitMQ")?;
+    let rabbitmq_config = RabbitMQConfig {
+        host: args.rabbitmq_host,
+        port: RABBITMQ_PORT,
+        username: args.rabbitmq_user,
+        password: rabbitmq_password,
+    };
+    let rabbitmq = RabbitMQ::connect(&rabbitmq_config, &args.rabbitmq_notify_queue)
+        .await
+        .with_context(|| "failed to set up RabbitMQ")?;
 
     let (notification_sender, rx) = NotificationSender::new();
     let publisher_channel = rabbitmq.channel.clone();
