@@ -15,6 +15,9 @@ pub enum Notification {
     Email(OfflineNotice),
 }
 
+const MOBILE_PUSH_QUEUE_NAME: &str = "missedmessage_mobile_notifications";
+const EMAIL_NOTIFICATION_QUEUE_NAME: &str = "missedmessage_emails";
+
 // Bounds memory if publishes stall for a long time;
 // past this, new notifications are dropped rather than queued.
 const NOTIFICATION_CHANNEL_CAPACITY: usize = 1_000_000;
@@ -64,11 +67,12 @@ pub async fn run_publisher(
 ) -> anyhow::Result<()> {
     while let Some(notification) = rx.recv().await {
         let (rabbitmq_queue_name, payload) = match &notification {
-            Notification::MobilePush(notice) => (
-                "missedmessage_mobile_notifications",
-                serde_json::to_vec(notice),
-            ),
-            Notification::Email(notice) => ("missedmessage_emails", serde_json::to_vec(notice)),
+            Notification::MobilePush(notice) => {
+                (MOBILE_PUSH_QUEUE_NAME, serde_json::to_vec(notice))
+            }
+            Notification::Email(notice) => {
+                (EMAIL_NOTIFICATION_QUEUE_NAME, serde_json::to_vec(notice))
+            }
         };
         let payload = match payload {
             Ok(payload) => payload,
