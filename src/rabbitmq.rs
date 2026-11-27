@@ -10,38 +10,56 @@ use std::sync::Arc;
 use crate::app_state::AppState;
 use crate::notice::process_notice;
 
-pub struct RabbitMQ {
-    pub channel: Channel,
-    consumer: Consumer,
+pub const RABBITMQ_PORT: u16 = 5672;
+
+pub struct RabbitMQConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
 }
 
-impl RabbitMQ {
-    pub async fn connect(
-        host: String,
-        username: String,
-        password: String,
-        notify_queue: &str,
-    ) -> Result<RabbitMQ> {
-        let port = 5672;
-        tracing::debug!("connecting to queue {notify_queue} on {username}@{host}:{port}");
-
-        let notify_queue = ShortString::try_new(notify_queue)
-            .with_context(|| "invalid RabbitMQ notify queue name")?;
-
-        let connection = Connection::connect_uri(
+impl RabbitMQConfig {
+    pub async fn connect(&self) -> Result<Connection> {
+        Connection::connect_uri(
             AMQPUri {
                 scheme: AMQPScheme::AMQP,
                 authority: AMQPAuthority {
-                    userinfo: AMQPUserInfo { username, password },
-                    host,
-                    port,
+                    userinfo: AMQPUserInfo {
+                        username: self.username.clone(),
+                        password: self.password.clone(),
+                    },
+                    host: self.host.clone(),
+                    port: self.port,
                 },
                 vhost: "/".into(),
                 query: AMQPQueryString::default(),
             },
             ConnectionProperties::default(),
         )
-        .await?;
+        .await
+        .with_context(|| "failed to connect to RabbitMQ")
+    }
+}
+
+pub struct RabbitMQ {
+    pub channel: Channel,
+    consumer: Consumer,
+}
+
+impl RabbitMQ {
+    pub async fn connect(config: &RabbitMQConfig, notify_queue: &str) -> Result<RabbitMQ> {
+        tracing::debug!(
+            "connecting to queue {notify_queue} on {}@{}:{}",
+            config.username,
+            config.host,
+            config.port
+        );
+
+        let notify_queue = ShortString::try_new(notify_queue)
+            .with_context(|| "invalid RabbitMQ notify queue name")?;
+
+        let connection = config.connect().await?;
 
         let channel = connection.create_channel().await?;
         channel.basic_qos(100, BasicQosOptions::default()).await?;
