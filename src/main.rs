@@ -94,14 +94,15 @@ async fn main() -> Result<()> {
         .with_context(|| "failed to set up RabbitMQ")?;
 
     let (notification_sender, rx) = NotificationSender::new();
-    let publisher_channel = rabbitmq.channel.clone();
+    let publisher_config = rabbitmq_config.clone();
     // Not joined with the rabbitmq and server tasks below. The publisher only
     // returns once every NotificationSender is dropped, which doesn't happen
     // before exit.
     //
-    // A publish failure means the RabbitMQ channel is gone, so we shut down.
+    // If the publisher can't connect, or a publish fails, its RabbitMQ
+    // connection is gone, so we shut down.
     tokio::spawn(shutdown_tx.on_error(async move {
-        run_publisher(publisher_channel, rx)
+        run_publisher(publisher_config, rx)
             .await
             .inspect_err(|error| tracing::error!("notification publisher failed: {error:#}"))
     }));
