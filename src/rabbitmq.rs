@@ -64,28 +64,10 @@ impl RabbitMQ {
         let channel = connection.create_channel().await?;
         channel.basic_qos(100, BasicQosOptions::default()).await?;
 
-        let declare = {
-            let channel = channel.clone();
-            move |queue: ShortString| {
-                let channel = channel.clone();
-                async move {
-                    channel
-                        .queue_declare(
-                            queue,
-                            QueueDeclareOptions {
-                                durable: true,
-                                ..QueueDeclareOptions::default()
-                            },
-                            FieldTable::default(),
-                        )
-                        .await
-                }
-            }
-        };
         let (notify_result, mobile_result, emails_result) = tokio::join!(
-            declare(notify_queue.clone()),
-            declare("missedmessage_mobile_notifications".into()),
-            declare("missedmessage_emails".into()),
+            declare_durable_queue(&channel, notify_queue.clone()),
+            declare_durable_queue(&channel, "missedmessage_mobile_notifications".into()),
+            declare_durable_queue(&channel, "missedmessage_emails".into()),
         );
         notify_result?;
         mobile_result?;
@@ -153,6 +135,21 @@ impl RabbitMQ {
         }
         Ok(())
     }
+}
+
+pub async fn declare_durable_queue(channel: &Channel, queue_name: ShortString) -> Result<()> {
+    channel
+        .queue_declare(
+            queue_name.clone(),
+            QueueDeclareOptions {
+                durable: true,
+                ..QueueDeclareOptions::default()
+            },
+            FieldTable::default(),
+        )
+        .await
+        .with_context(|| format!("failed to declare queue {queue_name}"))?;
+    Ok(())
 }
 
 fn process_delivery(state: &Arc<AppState>, delivery: &Delivery) -> Result<()> {
