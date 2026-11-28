@@ -22,6 +22,7 @@ mod test_helpers;
 mod types;
 mod upload;
 
+use amq_protocol_types::ShortString;
 use anyhow::{Context, Result};
 use clap::Parser;
 use std::net::SocketAddr;
@@ -32,7 +33,7 @@ use crate::app_state::AppState;
 use crate::avatar::AvatarSettings;
 use crate::notification_sender::{NotificationSender, run_publisher};
 use crate::queues::Queues;
-use crate::rabbitmq::{RABBITMQ_PORT, RabbitMQ, RabbitMQConfig};
+use crate::rabbitmq::{RABBITMQ_PORT, RabbitMQConfig, run_consumer};
 use crate::secrets::Secrets;
 
 #[derive(Parser)]
@@ -83,19 +84,18 @@ async fn main() -> Result<()> {
         tokio_postgres::NoTls,
     )?;
 
+    let notify_queue_name = ShortString::try_new(args.rabbitmq_notify_queue)
+        .with_context(|| "invalid RabbitMQ notify queue name")?;
     let rabbitmq_config = RabbitMQConfig {
         host: args.rabbitmq_host,
         port: RABBITMQ_PORT,
         username: args.rabbitmq_user,
         password: rabbitmq_password,
     };
-    let rabbitmq = RabbitMQ::connect(&rabbitmq_config, &args.rabbitmq_notify_queue)
-        .await
-        .with_context(|| "failed to set up RabbitMQ")?;
 
     let (notification_sender, rx) = NotificationSender::new();
     let publisher_config = rabbitmq_config.clone();
-    // Not joined with the rabbitmq and server tasks below. The publisher only
+    // Not joined with the consumer and server tasks below. The publisher only
     // returns once every NotificationSender is dropped, which doesn't happen
     // before exit.
     //
@@ -125,13 +125,14 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| "failed to start server")?;
 
-    let (rabbitmq_result, server_result) = tokio::join!(
-        tokio::spawn(shutdown_tx.on_error(rabbitmq.run(state))),
+    let consumer = run_consumer(rabbitmq_config, notify_queue_name, state);
+    let (consumer_result, server_result) = tokio::join!(
+        tokio::spawn(shutdown_tx.on_error(consumer)),
         tokio::spawn(shutdown_tx.on_error(server.run()))
     );
-    rabbitmq_result
-        .with_context(|| "RabbitMQ failed")?
-        .with_context(|| "RabbitMQ failed")?;
+    consumer_result
+        .with_context(|| "RabbitMQ consumer failed")?
+        .with_context(|| "RabbitMQ consumer failed")?;
     server_result
         .with_context(|| "server failed")?
         .with_context(|| "server failed")?;
