@@ -44,38 +44,34 @@ impl RabbitMQConfig {
 }
 
 pub struct RabbitMQ {
-    pub channel: Channel,
+    channel: Channel,
     consumer: Consumer,
 }
 
 impl RabbitMQ {
-    pub async fn connect(config: &RabbitMQConfig, notify_queue: &str) -> Result<RabbitMQ> {
+    async fn connect(config: &RabbitMQConfig, notify_queue_name: ShortString) -> Result<RabbitMQ> {
         tracing::debug!(
-            "connecting to queue {notify_queue} on {}@{}:{}",
+            "connecting to queue {notify_queue_name} on {}@{}:{}",
             config.username,
             config.host,
             config.port
         );
-
-        let notify_queue = ShortString::try_new(notify_queue)
-            .with_context(|| "invalid RabbitMQ notify queue name")?;
-
         let connection = config.connect().await?;
 
         let channel = connection.create_channel().await?;
         channel.basic_qos(100, BasicQosOptions::default()).await?;
-        declare_durable_queue(&channel, notify_queue.clone()).await?;
+        declare_durable_queue(&channel, notify_queue_name.clone()).await?;
 
         let notify_consumer = channel
             .basic_consume(
-                notify_queue.clone(),
+                notify_queue_name.clone(),
                 "consumer".into(),
                 BasicConsumeOptions::default(),
                 FieldTable::default(),
             )
             .await?;
 
-        tracing::debug!("listening on queue {notify_queue}");
+        tracing::debug!("listening on queue {notify_queue_name}");
 
         Ok(RabbitMQ {
             channel,
@@ -128,6 +124,18 @@ impl RabbitMQ {
         }
         Ok(())
     }
+}
+
+pub async fn run_consumer(
+    rabbitmq_config: RabbitMQConfig,
+    notify_queue_name: ShortString,
+    state: Arc<AppState>,
+) -> Result<()> {
+    let rabbitmq = RabbitMQ::connect(&rabbitmq_config, notify_queue_name)
+        .await
+        .with_context(|| "failed to set up RabbitMQ")?;
+
+    rabbitmq.run(state).await
 }
 
 pub async fn declare_durable_queue(channel: &Channel, queue_name: ShortString) -> Result<()> {
