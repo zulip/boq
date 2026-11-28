@@ -12,6 +12,7 @@ use crate::notice::process_notice;
 
 pub const RABBITMQ_PORT: u16 = 5672;
 
+#[derive(Clone)]
 pub struct RabbitMQConfig {
     pub host: String,
     pub port: u16,
@@ -63,15 +64,7 @@ impl RabbitMQ {
 
         let channel = connection.create_channel().await?;
         channel.basic_qos(100, BasicQosOptions::default()).await?;
-
-        let (notify_result, mobile_result, emails_result) = tokio::join!(
-            declare_durable_queue(&channel, notify_queue.clone()),
-            declare_durable_queue(&channel, "missedmessage_mobile_notifications".into()),
-            declare_durable_queue(&channel, "missedmessage_emails".into()),
-        );
-        notify_result?;
-        mobile_result?;
-        emails_result?;
+        declare_durable_queue(&channel, notify_queue.clone()).await?;
 
         let notify_consumer = channel
             .basic_consume(
