@@ -66,24 +66,7 @@ pub async fn run_publisher(
     rabbitmq_config: RabbitMQConfig,
     mut rx: mpsc::Receiver<Notification>,
 ) -> anyhow::Result<()> {
-    tracing::debug!(
-        "publisher connecting to RabbitMQ on {}@{}:{}",
-        rabbitmq_config.username,
-        rabbitmq_config.host,
-        rabbitmq_config.port
-    );
-    let rabbitmq_connection = rabbitmq_config.connect().await?;
-    // We create a channel without .basic_qos here, as the publisher
-    // uses it for sending-only, and doesn't consume.
-    let rabbitmq_channel = rabbitmq_connection.create_channel().await?;
-
-    let (mobile_result, emails_result) = tokio::join!(
-        declare_durable_queue(&rabbitmq_channel, MOBILE_PUSH_QUEUE_NAME.into()),
-        declare_durable_queue(&rabbitmq_channel, EMAIL_NOTIFICATION_QUEUE_NAME.into()),
-    );
-    mobile_result?;
-    emails_result?;
-    tracing::debug!("publisher successfully connected");
+    let rabbitmq_channel = connect(&rabbitmq_config).await?;
 
     while let Some(notification) = rx.recv().await {
         let (rabbitmq_queue_name, payload) = match &notification {
@@ -121,4 +104,25 @@ pub async fn run_publisher(
     }
 
     Ok(())
+}
+
+async fn connect(rabbitmq_config: &RabbitMQConfig) -> anyhow::Result<lapin::Channel> {
+    tracing::debug!(
+        "publisher connecting to RabbitMQ on {}@{}:{}",
+        rabbitmq_config.username,
+        rabbitmq_config.host,
+        rabbitmq_config.port
+    );
+    let rabbitmq_connection = rabbitmq_config.connect().await?;
+    // We create a channel without .basic_qos here, as the publisher
+    // uses it for sending-only, and doesn't consume.
+    let rabbitmq_channel = rabbitmq_connection.create_channel().await?;
+    let (mobile_result, emails_result) = tokio::join!(
+        declare_durable_queue(&rabbitmq_channel, MOBILE_PUSH_QUEUE_NAME.into()),
+        declare_durable_queue(&rabbitmq_channel, EMAIL_NOTIFICATION_QUEUE_NAME.into()),
+    );
+    mobile_result?;
+    emails_result?;
+    tracing::debug!("publisher successfully connected");
+    Ok(rabbitmq_channel)
 }
