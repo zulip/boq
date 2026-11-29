@@ -6,11 +6,16 @@ use lapin::message::Delivery;
 use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicQosOptions, QueueDeclareOptions};
 use lapin::{Channel, Connection, ConnectionProperties, Consumer};
 use std::sync::Arc;
+use tokio::time::{Duration, sleep};
 
 use crate::app_state::AppState;
 use crate::notice::process_notice;
 
 pub const RABBITMQ_PORT: u16 = 5672;
+
+/// How long to wait before reconnecting after a failed or lost connection,
+/// matching Tornado's TornadoQueueClient.
+pub const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct RabbitMQConfig {
@@ -109,20 +114,18 @@ impl RabbitMQ {
         Ok(())
     }
 
-    pub async fn run(mut self, state: Arc<AppState>) -> Result<()> {
-        let mut shutdown_rx = state.shutdown_rx.clone();
-        loop {
-            tokio::select! {
-                delivery = self.consumer.next() => {
-                    let Some(delivery) = delivery else {
-                        anyhow::bail!("RabbitMQ consumer was canceled");
-                    };
-                    self.handle_delivery(&state, delivery?).await?;
-                }
-                () = shutdown_rx.wait() => break,
-            }
+    /// # Cancellation safety
+    ///
+    /// Cancelled at an arbitrary .await on shutdown (see run_consumer), so
+    /// everything called from here must be safe to cancel then. In-process
+    /// state doesn't matter, since we're exiting, but state that outlives the
+    /// process, like RabbitMQ's, does. For example, processing a notice
+    /// without acking it would make the next boq process it again.
+    async fn consume_until_failure(mut self, state: Arc<AppState>) -> Result<!> {
+        while let Some(delivery) = self.consumer.next().await {
+            self.handle_delivery(&state, delivery?).await?;
         }
-        Ok(())
+        anyhow::bail!("RabbitMQ consumer was canceled");
     }
 }
 
@@ -130,12 +133,39 @@ pub async fn run_consumer(
     rabbitmq_config: RabbitMQConfig,
     notify_queue_name: ShortString,
     state: Arc<AppState>,
-) -> Result<()> {
-    let rabbitmq = RabbitMQ::connect(&rabbitmq_config, notify_queue_name)
-        .await
-        .with_context(|| "failed to set up RabbitMQ")?;
+) {
+    let mut shutdown_rx = state.shutdown_rx.clone();
+    let reconnect_loop = async {
+        loop {
+            let rabbitmq = connect_until_success(&rabbitmq_config, notify_queue_name.clone()).await;
+            let Err(error) = rabbitmq.consume_until_failure(Arc::clone(&state)).await;
+            tracing::error!(
+                "RabbitMQ consumer failed, reconnecting in {RECONNECT_DELAY:?}: {error:#}"
+            );
+            sleep(RECONNECT_DELAY).await;
+        }
+    };
+    tokio::select! {
+        never = reconnect_loop => never,
+        () = shutdown_rx.wait() => ()
+    };
+}
 
-    rabbitmq.run(state).await
+async fn connect_until_success(
+    rabbitmq_config: &RabbitMQConfig,
+    notify_queue_name: ShortString,
+) -> RabbitMQ {
+    loop {
+        match RabbitMQ::connect(rabbitmq_config, notify_queue_name.clone()).await {
+            Ok(rabbitmq) => return rabbitmq,
+            Err(error) => {
+                tracing::error!(
+                    "RabbitMQ consumer failed to connect, retrying in {RECONNECT_DELAY:?}: {error:#}"
+                );
+                sleep(RECONNECT_DELAY).await;
+            }
+        };
+    }
 }
 
 pub async fn declare_durable_queue(channel: &Channel, queue_name: ShortString) -> Result<()> {
