@@ -59,6 +59,7 @@ async fn main() -> Result<()> {
 
     // TODO/boq: console_subscriber is only suitable in development, not production.
     console_subscriber::init();
+    std::panic::set_hook(Box::new(report_panic));
 
     let (shutdown_tx, shutdown_rx) =
         shutdown::channel().with_context(|| "failed to initialize shutdown handler")?;
@@ -135,4 +136,12 @@ async fn main() -> Result<()> {
 
     tracing::info!("exited");
     Ok(())
+}
+
+fn report_panic(panic_info: &std::panic::PanicHookInfo) {
+    let backtrace = std::backtrace::Backtrace::force_capture();
+    let thread = std::thread::current();
+    let thread_name = thread.name().unwrap_or("<unnamed>");
+
+    tracing::error!("thread '{thread_name}' {panic_info}\n{backtrace}");
 }
