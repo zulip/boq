@@ -50,7 +50,12 @@ impl RabbitMQConfig {
             ConnectionProperties::default(),
         )
         .await
-        .with_context(|| "failed to connect to RabbitMQ")
+        .with_context(|| {
+            format!(
+                "failed to connect to RabbitMQ at {}:{}",
+                self.host, self.port
+            )
+        })
     }
 }
 
@@ -65,7 +70,7 @@ impl NoticeConsumer {
         notify_queue_name: ShortString,
     ) -> Result<NoticeConsumer> {
         tracing::debug!(
-            "connecting to queue {notify_queue_name} on {}@{}:{}",
+            "RabbitMQ consumer connecting to queue {notify_queue_name} on {}@{}:{}",
             config.username,
             config.host,
             config.port
@@ -85,7 +90,7 @@ impl NoticeConsumer {
             )
             .await?;
 
-        tracing::debug!("listening on queue {notify_queue_name}");
+        tracing::debug!("RabbitMQ consumer listening on queue {notify_queue_name}");
 
         Ok(NoticeConsumer {
             channel,
@@ -170,9 +175,13 @@ pub async fn connect_until_success<T, Fut>(name: &str, connect: impl Fn() -> Fut
 where
     Fut: Future<Output = Result<T>>,
 {
+    tracing::info!("RabbitMQ {name} connecting");
     loop {
         let error = match timeout(CONNECT_TIMEOUT, connect()).await {
-            Ok(Ok(connected)) => return connected,
+            Ok(Ok(connected)) => {
+                tracing::info!("RabbitMQ {name} connected");
+                return connected;
+            }
             Ok(Err(error)) => error,
             Err(_) => anyhow::anyhow!("timed out after {CONNECT_TIMEOUT:?}"),
         };
