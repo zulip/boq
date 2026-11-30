@@ -54,13 +54,16 @@ impl RabbitMQConfig {
     }
 }
 
-pub struct RabbitMQ {
+struct NoticeConsumer {
     channel: Channel,
     consumer: Consumer,
 }
 
-impl RabbitMQ {
-    async fn connect(config: &RabbitMQConfig, notify_queue_name: ShortString) -> Result<RabbitMQ> {
+impl NoticeConsumer {
+    async fn connect(
+        config: &RabbitMQConfig,
+        notify_queue_name: ShortString,
+    ) -> Result<NoticeConsumer> {
         tracing::debug!(
             "connecting to queue {notify_queue_name} on {}@{}:{}",
             config.username,
@@ -84,13 +87,13 @@ impl RabbitMQ {
 
         tracing::debug!("listening on queue {notify_queue_name}");
 
-        Ok(RabbitMQ {
+        Ok(NoticeConsumer {
             channel,
             consumer: notify_consumer,
         })
     }
 
-    async fn handle_delivery(&mut self, state: &Arc<AppState>, delivery: Delivery) -> Result<()> {
+    async fn handle_delivery(&self, state: &Arc<AppState>, delivery: Delivery) -> Result<()> {
         tracing::debug!(
             "RabbitMQ: delivery_tag={:?} exchange={:?} routing_key={:?} redelivered={:?} data={:?}",
             delivery.delivery_tag,
@@ -143,11 +146,11 @@ pub async fn run_consumer(
     let mut shutdown_rx = state.shutdown_rx.clone();
     let reconnect_loop = async {
         loop {
-            let rabbitmq = connect_until_success("consumer", async || {
-                RabbitMQ::connect(&rabbitmq_config, notify_queue_name.clone()).await
+            let consumer = connect_until_success("consumer", async || {
+                NoticeConsumer::connect(&rabbitmq_config, notify_queue_name.clone()).await
             })
             .await;
-            let Err(error) = rabbitmq.consume_until_failure(Arc::clone(&state)).await;
+            let Err(error) = consumer.consume_until_failure(Arc::clone(&state)).await;
             tracing::error!(
                 "RabbitMQ consumer failed, reconnecting in {RECONNECT_DELAY:?}: {error:#}"
             );
