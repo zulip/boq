@@ -6,7 +6,7 @@ use lapin::message::Delivery;
 use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicQosOptions, QueueDeclareOptions};
 use lapin::{Channel, Connection, ConnectionProperties, Consumer};
 use std::sync::Arc;
-use tokio::time::{Duration, sleep};
+use tokio::time::{Duration, sleep, timeout};
 
 use crate::app_state::AppState;
 use crate::notice::process_notice;
@@ -16,6 +16,12 @@ pub const RABBITMQ_PORT: u16 = 5672;
 /// How long to wait before reconnecting after a failed or lost connection,
 /// matching Tornado's TornadoQueueClient.
 pub const RECONNECT_DELAY: Duration = Duration::from_secs(2);
+
+/// How long a single connection attempt may take, including setting up
+/// its channel and queues. Tornado's TornadoQueueClient gets the same
+/// bound from pika's default stack_timeout, which covers TCP and the
+/// AMQP handshake.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub struct RabbitMQConfig {
@@ -162,15 +168,15 @@ where
     Fut: Future<Output = Result<T>>,
 {
     loop {
-        match connect().await {
-            Ok(connected) => return connected,
-            Err(error) => {
-                tracing::error!(
-                    "RabbitMQ {name} failed to connect, retrying in {RECONNECT_DELAY:?}: {error:#}"
-                );
-                sleep(RECONNECT_DELAY).await;
-            }
-        }
+        let error = match timeout(CONNECT_TIMEOUT, connect()).await {
+            Ok(Ok(connected)) => return connected,
+            Ok(Err(error)) => error,
+            Err(_) => anyhow::anyhow!("timed out after {CONNECT_TIMEOUT:?}"),
+        };
+        tracing::error!(
+            "RabbitMQ {name} failed to connect, retrying in {RECONNECT_DELAY:?}: {error:#}"
+        );
+        sleep(RECONNECT_DELAY).await;
     }
 }
 
