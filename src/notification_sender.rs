@@ -162,7 +162,7 @@ async fn publish_notification(
 
 async fn connect(rabbitmq_config: &RabbitMQConfig) -> anyhow::Result<lapin::Channel> {
     tracing::debug!(
-        "publisher connecting to RabbitMQ on {}@{}:{}",
+        "RabbitMQ publisher connecting to {}@{}:{}",
         rabbitmq_config.username,
         rabbitmq_config.host,
         rabbitmq_config.port
@@ -177,6 +177,5 @@ async fn connect(rabbitmq_config: &RabbitMQConfig) -> anyhow::Result<lapin::Chan
     );
     mobile_result?;
     emails_result?;
-    tracing::debug!("publisher successfully connected");
     Ok(rabbitmq_channel)
 }
