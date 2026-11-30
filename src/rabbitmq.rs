@@ -137,7 +137,10 @@ pub async fn run_consumer(
     let mut shutdown_rx = state.shutdown_rx.clone();
     let reconnect_loop = async {
         loop {
-            let rabbitmq = connect_until_success(&rabbitmq_config, notify_queue_name.clone()).await;
+            let rabbitmq = connect_until_success("consumer", async || {
+                RabbitMQ::connect(&rabbitmq_config, notify_queue_name.clone()).await
+            })
+            .await;
             let Err(error) = rabbitmq.consume_until_failure(Arc::clone(&state)).await;
             tracing::error!(
                 "RabbitMQ consumer failed, reconnecting in {RECONNECT_DELAY:?}: {error:#}"
@@ -151,20 +154,23 @@ pub async fn run_consumer(
     };
 }
 
-async fn connect_until_success(
-    rabbitmq_config: &RabbitMQConfig,
-    notify_queue_name: ShortString,
-) -> RabbitMQ {
+// TODO/boq: Take `impl AsyncFn() -> Result<T>` once rustc can prove that
+// the futures returned by AsyncFn closures are Send, as tokio::spawn
+// requires. Blocked on https://github.com/rust-lang/rust/issues/110338.
+pub async fn connect_until_success<T, Fut>(name: &str, connect: impl Fn() -> Fut) -> T
+where
+    Fut: Future<Output = Result<T>>,
+{
     loop {
-        match RabbitMQ::connect(rabbitmq_config, notify_queue_name.clone()).await {
-            Ok(rabbitmq) => return rabbitmq,
+        match connect().await {
+            Ok(connected) => return connected,
             Err(error) => {
                 tracing::error!(
-                    "RabbitMQ consumer failed to connect, retrying in {RECONNECT_DELAY:?}: {error:#}"
+                    "RabbitMQ {name} failed to connect, retrying in {RECONNECT_DELAY:?}: {error:#}"
                 );
                 sleep(RECONNECT_DELAY).await;
             }
-        };
+        }
     }
 }
 
