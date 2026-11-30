@@ -3,7 +3,9 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::time::sleep;
 
 use crate::notice::{OfflineNotice, OfflinePushNotice};
-use crate::rabbitmq::{RECONNECT_DELAY, RabbitMQConfig, declare_durable_queue};
+use crate::rabbitmq::{
+    RECONNECT_DELAY, RabbitMQConfig, connect_until_success, declare_durable_queue,
+};
 use crate::shutdown;
 
 pub struct NotificationSender {
@@ -76,7 +78,8 @@ pub async fn run_publisher(
     let mut unpublished: Option<Notification> = None;
     let reconnect_loop = async {
         loop {
-            let rabbitmq_channel = connect_until_success(&rabbitmq_config).await;
+            let rabbitmq_channel =
+                connect_until_success("publisher", async || connect(&rabbitmq_config).await).await;
             let Err(publish_failed) =
                 publish_until_failure(&rabbitmq_channel, &mut rx, unpublished.take()).await
             else {
@@ -155,20 +158,6 @@ async fn publish_notification(
         });
     };
     Ok(())
-}
-
-async fn connect_until_success(rabbitmq_config: &RabbitMQConfig) -> lapin::Channel {
-    loop {
-        match connect(rabbitmq_config).await {
-            Ok(channel) => return channel,
-            Err(error) => {
-                tracing::error!(
-                    "RabbitMQ publisher failed to connect, retrying in {RECONNECT_DELAY:?}: {error:#}"
-                );
-                sleep(RECONNECT_DELAY).await;
-            }
-        }
-    }
 }
 
 async fn connect(rabbitmq_config: &RabbitMQConfig) -> anyhow::Result<lapin::Channel> {
