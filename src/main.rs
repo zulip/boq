@@ -95,17 +95,6 @@ async fn main() -> Result<()> {
 
     let (notification_sender, rx) = NotificationSender::new();
     let publisher_config = rabbitmq_config.clone();
-    // Not joined with the consumer and server tasks below. The publisher only
-    // returns once every NotificationSender is dropped, which doesn't happen
-    // before exit.
-    //
-    // If the publisher can't connect, or a publish fails, its RabbitMQ
-    // connection is gone, so we shut down.
-    tokio::spawn(shutdown_tx.on_error(async move {
-        run_publisher(publisher_config, rx)
-            .await
-            .inspect_err(|error| tracing::error!("notification publisher failed: {error:#}"))
-    }));
 
     let state = Arc::new(AppState {
         shared_secret,
@@ -125,10 +114,16 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| "failed to start server")?;
 
-    let (consumer_result, server_result) = tokio::join!(
+    let (publisher_result, consumer_result, server_result) = tokio::join!(
+        tokio::spawn(run_publisher(
+            publisher_config,
+            rx,
+            state.shutdown_rx.clone()
+        )),
         tokio::spawn(run_consumer(rabbitmq_config, notify_queue_name, state)),
         tokio::spawn(shutdown_tx.on_error(server.run()))
     );
+    publisher_result.with_context(|| "RabbitMQ publisher failed")?;
     consumer_result.with_context(|| "RabbitMQ consumer failed")?;
     server_result
         .with_context(|| "server failed")?
