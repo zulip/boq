@@ -6,6 +6,7 @@ mod app_state;
 mod auth;
 mod avatar;
 mod avatar_hash;
+mod db;
 mod debug;
 mod handlers;
 mod narrow;
@@ -74,15 +75,7 @@ async fn main() -> Result<()> {
     } = Secrets::load(&args.secrets_file).with_context(|| "failed to load secrets")?;
 
     // TODO/boq: support non-development database configuration
-    let mut db_config = deadpool_postgres::Config::new();
-    db_config.host = Some("localhost".to_string());
-    db_config.user = Some("zulip".to_string());
-    db_config.password = Some(local_database_password);
-    db_config.dbname = Some("zulip".to_string());
-    let db_pool = db_config.create_pool(
-        Some(deadpool_postgres::Runtime::Tokio1),
-        tokio_postgres::NoTls,
-    )?;
+    let db_pool = db::create_pool(local_database_password)?;
 
     let notify_queue_name = ShortString::try_new(args.rabbitmq_notify_queue)
         .with_context(|| "invalid RabbitMQ notify queue name")?;
