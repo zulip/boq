@@ -16,6 +16,7 @@ use std::sync::Arc;
 use crate::app_error::AppError;
 use crate::app_state::AppState;
 use crate::auth::AuthContext;
+use crate::db;
 use crate::narrow::Narrow;
 use crate::notice::process_notice;
 use crate::queues::{ClientEventEntry, ClientInfo, QueueId};
@@ -298,9 +299,10 @@ pub async fn post_events_internal(
         return Ok((StatusCode::FORBIDDEN, json_error("Access denied")).into_response());
     }
 
-    let db = state.db_pool.get().await?;
+    let db_connection = db::Connection::get(&state.db_pool).await?;
     let sql = "SELECT realm_id FROM zerver_userprofile WHERE id = $1";
-    let Some(session_row) = db.query_opt(sql, &[&user_profile_id]).await? else {
+    let (_, session_row) = db_connection.query_opt(sql, &[&user_profile_id]).await?;
+    let Some(session_row) = session_row else {
         return Ok(StatusCode::UNAUTHORIZED.into_response());
     };
 

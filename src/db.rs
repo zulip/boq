@@ -1,7 +1,11 @@
 use std::time::Duration;
 
-use anyhow::Result;
-use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use anyhow::{Context, Result};
+use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime};
+use scopeguard::ScopeGuard;
+use tokio::time::timeout;
+use tokio_postgres::Row;
+use tokio_postgres::types::ToSql;
 
 /// The timeout applied to socket-level connection attempts. If the hostname
 /// resolves to multiple IP addresses, this will apply to each address
@@ -12,6 +16,16 @@ const POSTGRES_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const POSTGRES_POOL_CREATE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum time `pool.get()` waits for a free slot before returning a timeout.
 const POSTGRES_POOL_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Client-side timeout for a single query, enforced via `tokio::time::timeout`.
+/// Bounds queries even when PostgreSQL cannot respond (e.g., a hung server or
+/// network stall), discarding the connection if hit.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Server-side `statement_timeout` parameter passed to PostgreSQL. Shorter
+/// than `QUERY_TIMEOUT` so that when PostgreSQL is slow but responsive, it
+/// cancels the query itself and the connection stays reusable.
+const POSTGRES_STATEMENT_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub fn create_pool(password: String) -> Result<Pool> {
     let mut pg_config = tokio_postgres::Config::new();
@@ -31,7 +45,11 @@ pub fn create_pool(password: String) -> Result<Pool> {
         // because, per tcp(7), "when used with the TCP keepalive
         // (SO_KEEPALIVE) option, TCP_USER_TIMEOUT will override keepalive
         // to determine when to close a connection due to keepalive failure".
-        .tcp_user_timeout(Duration::from_secs(30));
+        .tcp_user_timeout(Duration::from_secs(30))
+        .options(format!(
+            "-c statement_timeout={}",
+            POSTGRES_STATEMENT_TIMEOUT.as_millis()
+        ));
 
     let manager = Manager::from_config(
         pg_config,
@@ -46,4 +64,38 @@ pub fn create_pool(password: String) -> Result<Pool> {
         .create_timeout(Some(POSTGRES_POOL_CREATE_TIMEOUT))
         .runtime(Runtime::Tokio1)
         .build()?)
+}
+
+pub struct Connection(Object);
+
+impl Connection {
+    pub async fn get(pool: &Pool) -> Result<Connection> {
+        Ok(Connection(
+            pool.get()
+                .await
+                .with_context(|| "failed to get database connection")?,
+        ))
+    }
+
+    pub async fn query_opt(
+        self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<(Connection, Option<Row>)> {
+        // If the guard is dropped mid-query (on timeout, or when the HTTP
+        // request we're serving is canceled and hyper drops the request's
+        // future), discard the connection rather than returning it to the pool
+        // still busy with the abandoned query.
+        let guard = scopeguard::guard(self.0, |object| {
+            tracing::warn!("discarding a database connection whose query was interrupted");
+            drop(Object::take(object));
+        });
+        match timeout(QUERY_TIMEOUT, guard.query_opt(sql, params)).await {
+            Ok(result) => {
+                let object = ScopeGuard::into_inner(guard);
+                Ok((Connection(object), result?))
+            }
+            Err(_) => anyhow::bail!("database query timed out after {QUERY_TIMEOUT:?}"),
+        }
+    }
 }

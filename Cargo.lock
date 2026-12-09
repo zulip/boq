@@ -408,6 +408,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "lapin",
+ "scopeguard",
  "serde",
  "serde_json",
  "serde_repr",
