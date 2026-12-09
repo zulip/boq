@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::app_error::AppError;
 use crate::app_state::AppState;
+use crate::db;
 use crate::types::{RealmId, UserId};
 
 #[derive(Clone, Debug)]
@@ -44,10 +45,11 @@ async fn authenticate_django_session(
     };
 
     // Load the session from the database
-    let db = state.db_pool.get().await?;
+    let db_connection = db::Connection::get(&state.db_pool).await?;
     let sql =
         "SELECT session_data FROM django_session WHERE session_key = $1 AND expire_date > now()";
-    let Some(session_row) = db.query_opt(sql, &[&session_id]).await? else {
+    let (db_connection, session_row) = db_connection.query_opt(sql, &[&session_id]).await?;
+    let Some(session_row) = session_row else {
         tracing::debug!("No session row");
         return Ok(None);
     };
@@ -67,7 +69,8 @@ async fn authenticate_django_session(
 
     // Load the user from the database
     let sql = "SELECT password, realm_id FROM zerver_userprofile WHERE id = $1";
-    let Some(user_row) = db.query_opt(sql, &[&user_id]).await? else {
+    let (_, user_row) = db_connection.query_opt(sql, &[&user_id]).await?;
+    let Some(user_row) = user_row else {
         tracing::debug!("No user row");
         return Ok(None);
     };
@@ -109,7 +112,7 @@ async fn authenticate_api_key(
         return Ok(None);
     }
 
-    let db = state.db_pool.get().await?;
+    let db_connection = db::Connection::get(&state.db_pool).await?;
     let sql = "
         SELECT zerver_userprofile.id, zerver_userprofile.realm_id
           FROM zerver_userprofile
@@ -120,7 +123,8 @@ async fn authenticate_api_key(
            AND NOT zerver_realm.deactivated
            AND zerver_userprofile.bot_type IS DISTINCT FROM 2
     ";
-    let Some(user_row) = db.query_opt(sql, &[&api_key, &email]).await? else {
+    let (_, user_row) = db_connection.query_opt(sql, &[&api_key, &email]).await?;
+    let Some(user_row) = user_row else {
         tracing::debug!("Bad API key credentials");
         return Ok(None);
     };
