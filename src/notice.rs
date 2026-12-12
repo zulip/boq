@@ -881,31 +881,11 @@ pub struct DeleteMessageEvent {
     message_ids: Arc<[MessageId]>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyDeleteMessageUser {
-    id: UserId,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum DeleteMessageUsers {
-    Ids(Vec<UserId>),
-    LegacyUsers(Vec<LegacyDeleteMessageUser>),
-}
-
 fn process_delete_message_event(
     state: &AppState,
     event: DeleteMessageEvent,
-    users: DeleteMessageUsers,
+    user_ids: Vec<UserId>,
 ) {
-    let user_ids = match users {
-        DeleteMessageUsers::Ids(user_ids) => user_ids,
-        DeleteMessageUsers::LegacyUsers(users) => {
-            users.into_iter().map(|user_data| user_data.id).collect()
-        }
-    };
-
     let user_event = ClientEvent::Special(SpecialClientEvent::DeleteMessage {
         attrs: Arc::clone(&event.attrs),
         message_ids: Some(Arc::clone(&event.message_ids)),
