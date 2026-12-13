@@ -40,7 +40,7 @@ tokio = { version = "1.29.1", features = [
   "signal",
   "tracing"
 ] }
-tokio-postgres = "0.7.9"
+tokio-postgres = "0.7.17"
 tower-service = "0.3.2"
 tracing = "0.1.37"
 url = "2.4.1"

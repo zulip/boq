@@ -6,6 +6,7 @@ use scopeguard::ScopeGuard;
 use tokio::time::timeout;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
+pub use tokio_postgres::types::Type;
 
 /// The timeout applied to socket-level connection attempts. If the hostname
 /// resolves to multiple IP addresses, this will apply to each address
@@ -77,10 +78,15 @@ impl Connection {
         ))
     }
 
+    /// Uses `query_typed_opt`, with each parameter's PostgreSQL type given
+    /// explicitly, so the query runs in one round trip. Plain `query_opt`
+    /// first prepares the statement to learn the parameter types, because
+    /// tokio-postgres sends parameters in binary and must know their types
+    /// to encode them.
     pub async fn query_opt(
         self,
         sql: &str,
-        params: &[&(dyn ToSql + Sync)],
+        params: &[(&(dyn ToSql + Sync), Type)],
     ) -> Result<(Connection, Option<Row>)> {
         // If the guard is dropped mid-query (on timeout, or when the HTTP
         // request we're serving is canceled and hyper drops the request's
@@ -90,7 +96,7 @@ impl Connection {
             tracing::warn!("discarding a database connection whose query was interrupted");
             drop(Object::take(object));
         });
-        match timeout(QUERY_TIMEOUT, guard.query_opt(sql, params)).await {
+        match timeout(QUERY_TIMEOUT, guard.query_typed_opt(sql, params)).await {
             Ok(result) => {
                 let object = ScopeGuard::into_inner(guard);
                 Ok((Connection(object), result?))

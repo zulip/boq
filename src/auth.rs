@@ -48,7 +48,9 @@ async fn authenticate_django_session(
     let db_connection = db::Connection::get(&state.db_pool).await?;
     let sql =
         "SELECT session_data FROM django_session WHERE session_key = $1 AND expire_date > now()";
-    let (db_connection, session_row) = db_connection.query_opt(sql, &[&session_id]).await?;
+    let (db_connection, session_row) = db_connection
+        .query_opt(sql, &[(&session_id, db::Type::TEXT)])
+        .await?;
     let Some(session_row) = session_row else {
         tracing::debug!("No session row");
         return Ok(None);
@@ -69,7 +71,9 @@ async fn authenticate_django_session(
 
     // Load the user from the database
     let sql = "SELECT password, realm_id FROM zerver_userprofile WHERE id = $1";
-    let (_, user_row) = db_connection.query_opt(sql, &[&user_id]).await?;
+    let (_, user_row) = db_connection
+        .query_opt(sql, &[(&user_id, db::Type::INT4)])
+        .await?;
     let Some(user_row) = user_row else {
         tracing::debug!("No user row");
         return Ok(None);
@@ -123,7 +127,9 @@ async fn authenticate_api_key(
            AND NOT zerver_realm.deactivated
            AND zerver_userprofile.bot_type IS DISTINCT FROM 2
     ";
-    let (_, user_row) = db_connection.query_opt(sql, &[&api_key, &email]).await?;
+    let (_, user_row) = db_connection
+        .query_opt(sql, &[(&api_key, db::Type::TEXT), (&email, db::Type::TEXT)])
+        .await?;
     let Some(user_row) = user_row else {
         tracing::debug!("Bad API key credentials");
         return Ok(None);

@@ -301,7 +301,9 @@ pub async fn post_events_internal(
 
     let db_connection = db::Connection::get(&state.db_pool).await?;
     let sql = "SELECT realm_id FROM zerver_userprofile WHERE id = $1";
-    let (_, session_row) = db_connection.query_opt(sql, &[&user_profile_id]).await?;
+    let (_, session_row) = db_connection
+        .query_opt(sql, &[(&user_profile_id, db::Type::INT4)])
+        .await?;
     let Some(session_row) = session_row else {
         return Ok(StatusCode::UNAUTHORIZED.into_response());
     };
