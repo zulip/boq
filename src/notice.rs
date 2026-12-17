@@ -23,34 +23,6 @@ struct MessageUser {
     mentioned_user_group_id: Option<UserId>,
 }
 
-#[derive(Debug, Deserialize)]
-struct LegacyMessageUser {
-    stream_push_notify: bool,
-    #[serde(default)]
-    stream_email_notify: bool,
-    #[serde(default)]
-    wildcard_mention_notify: bool,
-    #[serde(default)]
-    sender_is_muted: bool,
-    #[serde(default)]
-    online_push_enabled: bool,
-    #[serde(default)]
-    always_push_notify: bool,
-    // We can calculate `mentioned` from the usermessage flags, so just remove
-    // it
-    // #[serde(default)]
-    // mentioned: bool,
-    #[serde(flatten)]
-    user: MessageUser,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum MessageUsers {
-    Users(Vec<MessageUser>),
-    LegacyUsers(Vec<LegacyMessageUser>),
-}
-
 #[derive(Clone, Copy, Debug, Deserialize_repr, Eq, PartialEq, Serialize_repr)]
 #[repr(u8)]
 pub enum EmailAddressVisibility {
@@ -462,52 +434,9 @@ fn enqueue_message_to_client(
 /// for high-level documentation on this subsystem.
 fn process_message_event(
     state: &Arc<AppState>,
-    mut event_template: MessageEvent,
-    users: MessageUsers,
+    event_template: MessageEvent,
+    users: Vec<MessageUser>,
 ) -> Result<()> {
-    let users = match users {
-        MessageUsers::Users(users) => users,
-
-        // do_send_messages used to send events with users in dict format, with
-        // the dict containing the user_id and other data. We later trimmed down
-        // the user data to only contain the user_id and the usermessage flags,
-        // and put everything else in the event dict as lists. This block
-        // handles any old-format events still in the queue during upgrade.
-        //
-        // TODO/compatibility: Remove this whole block once one can no longer
-        // directly upgrade directly from 4.x to 5.0-dev.
-        MessageUsers::LegacyUsers(legacy_users) => legacy_users
-            .into_iter()
-            .map(|legacy_user| {
-                let user_id = legacy_user.user.id;
-                if legacy_user.stream_push_notify {
-                    event_template.stream_push_user_ids.insert(user_id);
-                }
-                if legacy_user.stream_email_notify {
-                    event_template.stream_email_user_ids.insert(user_id);
-                }
-                if legacy_user.wildcard_mention_notify {
-                    event_template
-                        .stream_wildcard_mention_user_ids
-                        .insert(user_id);
-                }
-                if legacy_user.sender_is_muted {
-                    event_template.muted_sender_user_ids.insert(user_id);
-                }
-
-                // TODO/compatibility: Another translation code block for the
-                // rename of `always_push_notify` to `online_push_enabled`.
-                // Remove this when one can no longer directly upgrade from 4.x
-                // to 5.0-dev.
-                if legacy_user.online_push_enabled || legacy_user.always_push_notify {
-                    event_template.online_push_user_ids.insert(user_id);
-                }
-
-                legacy_user.user
-            })
-            .collect(),
-    };
-
     tracing::debug!("processing message event {event_template:?} {users:?}");
 
     let presence_idle_user_ids = event_template.presence_idle_user_ids;
