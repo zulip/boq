@@ -626,9 +626,7 @@ pub struct UpdateMessageEvent {
     all_bot_user_ids: HashSet<UserId>,
     #[serde(default)]
     disable_external_notifications: bool,
-    // TODO/compatibility: Remove this alias when one can no longer directly
-    // upgrade from 4.x to main.
-    #[serde(default, alias = "push_notify_user_ids")]
+    #[serde(default)]
     online_push_user_ids: HashSet<UserId>,
 }
 
