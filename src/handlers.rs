@@ -153,6 +153,9 @@ async fn get_events_backend(
 
             let events = client.queue.peek_events(args.last_event_id);
             if !events.is_empty() || args.dont_block {
+                // We're about to serialize the events to build the response. Holding the mutex
+                // any longer is unnecessary and blocks other tasks.
+                drop(queues);
                 return Ok(get_events_response(events, queue_id, None));
             }
 
@@ -160,6 +163,7 @@ async fn get_events_backend(
                 (queue_id, receiver)
             } else {
                 let events = client.queue.peek_events(args.last_event_id);
+                drop(queues);
                 return Ok(get_events_response(events, queue_id, None));
             }
         } else if args.dont_block {
