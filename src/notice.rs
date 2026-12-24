@@ -6,12 +6,13 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
+use tokio::sync::oneshot::Sender;
 
 use crate::app_state::AppState;
 use crate::avatar::{AvatarSettings, AvatarSource, get_avatar_field};
 use crate::notification_data::{NotificationTrigger, UserIdSets, UserMessageNotificationsData};
 use crate::notification_sender::Notification;
-use crate::queues::{Client, QueueId, Queues};
+use crate::queues::{Client, QueueId, Queues, wake_polls};
 use crate::types::{MessageFlags, MessageId, RealmId, UserGroupId, UserId};
 
 #[derive(Debug, Deserialize)]
@@ -377,6 +378,7 @@ pub enum ClientEvent {
     },
 }
 
+#[must_use]
 fn enqueue_message_to_client(
     wide_message: &WideMessage,
     flavor_cache: &mut HashMap<MessageFlavor, Arc<Message>>,
@@ -387,11 +389,11 @@ fn enqueue_message_to_client(
     invite_only: bool,
     local_id: Option<&String>,
     avatar_settings: &AvatarSettings,
-) {
+) -> Option<Sender<()>> {
     if !client.accepts_messages() {
         // The actual check is the accepts_event() check below; this line is
         // just an optimization to avoid copying message data unnecessarily
-        return;
+        return None;
     }
 
     let sending_client = &wide_message.client;
@@ -416,17 +418,17 @@ fn enqueue_message_to_client(
     });
 
     if !client.accepts_event(&user_event) {
-        return;
+        return None;
     }
 
     // The below prevents (Zephyr) mirroring loops.
     if sending_client.contains("mirror")
         && sending_client.to_lowercase() == client_info.client_type_name.to_lowercase()
     {
-        return;
+        return None;
     }
 
-    client.add_event(user_event);
+    client.add_event(user_event)
 }
 
 /// See
@@ -478,6 +480,7 @@ fn process_message_event(
     let mut flavor_cache = HashMap::new();
     let mut queues = state.queues.lock().unwrap();
 
+    let mut polls_to_wake = Vec::new();
     let processed_user_ids: HashSet<UserId> = users
         .into_iter()
         .map(|user_data| {
@@ -527,7 +530,7 @@ fn process_message_event(
                 for client_key in client_keys.clone() {
                     let client = queues.get_mut(client_key);
                     let is_sender = Some(client.queue_id) == event_template.sender_queue_id;
-                    enqueue_message_to_client(
+                    polls_to_wake.extend(enqueue_message_to_client(
                         &wide_message,
                         &mut flavor_cache,
                         client,
@@ -537,7 +540,7 @@ fn process_message_event(
                         event_template.invite_only,
                         event_template.local_id.as_ref(),
                         &state.avatar_settings,
-                    );
+                    ));
                 }
             }
 
@@ -558,7 +561,7 @@ fn process_message_event(
             }
 
             let is_sender = Some(client.queue_id) == event_template.sender_queue_id;
-            enqueue_message_to_client(
+            polls_to_wake.extend(enqueue_message_to_client(
                 &wide_message,
                 &mut flavor_cache,
                 client,
@@ -568,9 +571,11 @@ fn process_message_event(
                 event_template.invite_only,
                 event_template.local_id.as_ref(),
                 &state.avatar_settings,
-            );
+            ));
         }
     }
+    drop(queues);
+    wake_polls(polls_to_wake);
 
     Ok(())
 }
@@ -742,6 +747,7 @@ fn process_update_message_event(
 
     let mut queues = state.queues.lock().unwrap();
 
+    let mut polls_to_wake = Vec::new();
     for user_data in users {
         let user_profile_id = user_data.id;
 
@@ -792,11 +798,13 @@ fn process_update_message_event(
                     mentioned_user_group_id: user_data.mentioned_user_group_id,
                 });
                 if client.accepts_event(&user_event) {
-                    client.add_event(user_event);
+                    polls_to_wake.extend(client.add_event(user_event));
                 }
             }
         }
     }
+    drop(queues);
+    wake_polls(polls_to_wake);
 
     Ok(())
 }
@@ -823,6 +831,7 @@ fn process_delete_message_event(
 
     let mut queues = state.queues.lock().unwrap();
 
+    let mut polls_to_wake = Vec::new();
     for user_profile_id in user_ids {
         if let Some(client_keys) = queues.for_user(user_profile_id) {
             for client_key in client_keys.clone() {
@@ -837,7 +846,7 @@ fn process_delete_message_event(
                 // bulk_message_deletion in the future; this logic is intended
                 // for backwards-compatibility only.
                 if client.info().bulk_message_deletion {
-                    client.add_event(user_event.clone());
+                    polls_to_wake.extend(client.add_event(user_event.clone()));
                     continue;
                 }
 
@@ -848,11 +857,13 @@ fn process_delete_message_event(
                             message_ids: None,
                             message_id: Some(message_id),
                         });
-                    client.add_event(compatibility_event);
+                    polls_to_wake.extend(client.add_event(compatibility_event));
                 }
             }
         }
     }
+    drop(queues);
+    wake_polls(polls_to_wake);
 }
 
 #[derive(Debug, Serialize)]
@@ -908,22 +919,25 @@ fn process_presence_event(state: &AppState, event: PresenceEvent, user_ids: Vec<
 
     let mut queues = state.queues.lock().unwrap();
 
+    let mut polls_to_wake = Vec::new();
     for user_profile_id in user_ids {
         if let Some(client_keys) = queues.for_user(user_profile_id) {
             for client_key in client_keys.clone() {
                 let client = queues.get_mut(client_key);
                 if client.accepts_event(&slim_event) {
                     if client.info().simplified_presence_events {
-                        client.add_event(modern_event.clone());
+                        polls_to_wake.extend(client.add_event(modern_event.clone()));
                     } else if client.info().slim_presence {
-                        client.add_event(slim_event.clone());
+                        polls_to_wake.extend(client.add_event(slim_event.clone()));
                     } else {
-                        client.add_event(legacy_event.clone());
+                        polls_to_wake.extend(client.add_event(legacy_event.clone()));
                     }
                 }
             }
         }
     }
+    drop(queues);
+    wake_polls(polls_to_wake);
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_repr, Eq, PartialEq, Serialize_repr)]
@@ -982,24 +996,27 @@ fn process_custom_profile_fields_event(
 
     let mut queues = state.queues.lock().unwrap();
 
+    let mut polls_to_wake = Vec::new();
     for user_profile_id in user_ids {
         if let Some(client_keys) = queues.for_user(user_profile_id) {
             for client_key in client_keys.clone() {
                 let client = queues.get_mut(client_key);
                 if client.accepts_event(&user_event) {
                     if client.info().pronouns_field_type_supported {
-                        client.add_event(user_event.clone());
+                        polls_to_wake.extend(client.add_event(user_event.clone()));
                     } else {
                         let pronouns_type_unsupported_event =
                             ClientEvent::Special(SpecialClientEvent::CustomProfileFields {
                                 fields: Arc::clone(&pronouns_type_unsupported_fields),
                             });
-                        client.add_event(pronouns_type_unsupported_event);
+                        polls_to_wake.extend(client.add_event(pronouns_type_unsupported_event));
                     }
                 }
             }
         }
     }
+    drop(queues);
+    wake_polls(polls_to_wake);
 }
 
 #[derive(Debug, Deserialize)]
@@ -1036,16 +1053,19 @@ fn process_other_event(state: &AppState, event: OtherEvent, user_ids: Vec<UserId
 
     let mut queues = state.queues.lock().unwrap();
 
+    let mut polls_to_wake = Vec::new();
     for user_profile_id in user_ids {
         if let Some(client_keys) = queues.for_user(user_profile_id) {
             for client_key in client_keys.clone() {
                 let client = queues.get_mut(client_key);
                 if client.accepts_event(&user_event) {
-                    client.add_event(user_event.clone());
+                    polls_to_wake.extend(client.add_event(user_event.clone()));
                 }
             }
         }
     }
+    drop(queues);
+    wake_polls(polls_to_wake);
 }
 
 #[allow(clippy::large_enum_variant)]

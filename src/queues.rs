@@ -29,12 +29,12 @@ pub struct ClientEventEntry {
 pub struct Queue {
     events: VecDeque<ClientEventEntry>,
     next_event_id: EventId,
-    sender: Option<Sender<()>>,
+    waiting_poll: Option<Sender<()>>,
 }
 
 impl Queue {
     pub fn peek_events(&mut self, last_event_id: Option<EventId>) -> Vec<ClientEventEntry> {
-        self.sender.take();
+        self.waiting_poll.take();
         if let Some(last_event_id) = last_event_id {
             while let Some(event) = self.events.front() {
                 if event.id > last_event_id {
@@ -49,7 +49,7 @@ impl Queue {
     pub fn wait_for_events(&mut self) -> Option<Receiver<()>> {
         self.events.is_empty().then(|| {
             let (sender, receiver) = channel();
-            self.sender.replace(sender);
+            self.waiting_poll.replace(sender);
             receiver
         })
     }
@@ -144,15 +144,22 @@ impl Client {
         }
     }
 
-    pub fn add_event(&mut self, event: ClientEvent) {
+    #[must_use]
+    pub fn add_event(&mut self, event: ClientEvent) -> Option<Sender<()>> {
         self.queue.events.push_back(ClientEventEntry {
             id: self.queue.next_event_id,
             event,
         });
         self.queue.next_event_id += 1;
-        if let Some(sender) = self.queue.sender.take() {
-            let _ = sender.send(());
-        }
+        self.queue.waiting_poll.take()
+    }
+}
+
+/// Wakes the polls that `Client::add_event` returned. Call this only after
+/// releasing the queues lock, since each woken poll immediately takes it.
+pub fn wake_polls(polls: Vec<Sender<()>>) {
+    for poll in polls {
+        let _ = poll.send(());
     }
 }
 
@@ -189,7 +196,7 @@ impl Queues {
             queue: Queue {
                 events: VecDeque::new(),
                 next_event_id: 0,
-                sender: None,
+                waiting_poll: None,
             },
         }));
         assert!(
