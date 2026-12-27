@@ -36,8 +36,7 @@ type EventId = i64;
 #[derive(Debug, Deserialize)]
 pub struct GetEventsRequest {
     user_client: Option<Cow<'static, str>>,
-    #[serde_as(as = "JsonString")]
-    #[serde(default)]
+    #[serde_as(as = "Option<JsonString>")]
     last_event_id: Option<EventId>,
     queue_id: Option<QueueId>,
     #[serde_as(as = "JsonString")]
@@ -55,8 +54,7 @@ pub struct GetEventsRequest {
     #[serde_as(as = "JsonString")]
     #[serde(default)]
     all_public_streams: bool,
-    #[serde_as(as = "JsonString")]
-    #[serde(default)]
+    #[serde_as(as = "Option<JsonString>")]
     event_types: Option<HashSet<String>>,
     #[serde_as(as = "JsonString")]
     #[serde(default)]
@@ -64,8 +62,7 @@ pub struct GetEventsRequest {
     #[serde_as(as = "JsonString")]
     #[serde(default)]
     narrow: Narrow,
-    #[serde_as(as = "JsonString")]
-    #[serde(default)]
+    #[serde_as(as = "Option<JsonString>")]
     idle_queue_timeout: Option<IdleQueueTimeout>,
     #[serde_as(as = "JsonString")]
     #[serde(default)]
@@ -76,8 +73,7 @@ pub struct GetEventsRequest {
     #[serde_as(as = "JsonString")]
     #[serde(default)]
     user_settings_object: bool,
-    #[serde_as(as = "JsonString")]
-    #[serde(default)]
+    #[serde_as(as = "Option<JsonString>")]
     pronouns_field_type_supported: Option<bool>,
     #[serde_as(as = "JsonString")]
     #[serde(default)]
@@ -397,7 +393,6 @@ mod tests {
         let u64_max = u64::MAX.to_string();
         let valid_cases = [
             (None, DEFAULT_EVENT_QUEUE_TIMEOUT_SECS),
-            (Some("null"), DEFAULT_EVENT_QUEUE_TIMEOUT_SECS),
             (Some("\"mobile\""), MOBILE_EVENT_QUEUE_TIMEOUT_SECS),
             (Some("1"), 1),
             (Some("3600"), 3600),
@@ -429,7 +424,7 @@ mod tests {
         }
 
         // 18446744073709551616 is u64::MAX + 1.
-        for invalid in ["0", "-1", "\"invalid\"", "18446744073709551616"] {
+        for invalid in ["null", "0", "-1", "\"invalid\"", "18446744073709551616"] {
             let query = format!("dont_block=true&idle_queue_timeout={invalid}");
             let error = serde_urlencoded::from_str::<GetEventsRequest>(&query).unwrap_err();
             assert_eq!(
