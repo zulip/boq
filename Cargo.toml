@@ -47,4 +47,5 @@ url = "2.4.1"
 uuid = { version = "1.4.1", features = ["fast-rng", "v4", "serde"] }
 
 [dev-dependencies]
+serde_urlencoded = "0.7.1"
 tower = { version = "0.5.3", features = ["util"] }

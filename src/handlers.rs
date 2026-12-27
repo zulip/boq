@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{json::JsonString, serde_as};
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use crate::app_error::AppError;
@@ -86,7 +87,7 @@ pub struct GetEventsRequest {
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum IdleQueueTimeout {
-    Secs(u32),
+    Secs(NonZeroU64),
     Keyword(Keyword),
 }
 
@@ -171,7 +172,9 @@ async fn get_events_backend(
             let queue_timeout = match args.idle_queue_timeout {
                 None => DEFAULT_EVENT_QUEUE_TIMEOUT_SECS,
                 Some(IdleQueueTimeout::Keyword(Keyword::Mobile)) => MOBILE_EVENT_QUEUE_TIMEOUT_SECS,
-                Some(IdleQueueTimeout::Secs(secs)) => secs,
+                Some(IdleQueueTimeout::Secs(secs)) => {
+                    u32::try_from(secs.get()).unwrap_or(MAX_QUEUE_TIMEOUT_SECS)
+                }
             }
             .min(MAX_QUEUE_TIMEOUT_SECS);
 
@@ -385,5 +388,55 @@ mod tests {
         let mut queues = state.queues.lock().unwrap();
         let events = queues.by_id(11, &queue_id).unwrap().queue.peek_events(None);
         assert!(events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_idle_queue_timeout() {
+        let (state, _notifications_rx) = make_app_state();
+
+        let u64_max = u64::MAX.to_string();
+        let valid_cases = [
+            (None, DEFAULT_EVENT_QUEUE_TIMEOUT_SECS),
+            (Some("null"), DEFAULT_EVENT_QUEUE_TIMEOUT_SECS),
+            (Some("\"mobile\""), MOBILE_EVENT_QUEUE_TIMEOUT_SECS),
+            (Some("1"), 1),
+            (Some("3600"), 3600),
+            (Some("700000"), MAX_QUEUE_TIMEOUT_SECS),
+            (Some("10000000000"), MAX_QUEUE_TIMEOUT_SECS),
+            (Some(u64_max.as_str()), MAX_QUEUE_TIMEOUT_SECS),
+        ];
+
+        for (raw_timeout, expected) in valid_cases {
+            let query = match raw_timeout {
+                Some(value) => format!("dont_block=true&idle_queue_timeout={value}"),
+                None => "dont_block=true".to_string(),
+            };
+            let args: GetEventsRequest = serde_urlencoded::from_str(&query).unwrap();
+            let response = get_events_backend(Arc::clone(&state), 11, 1, args)
+                .await
+                .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+
+            let body = response_json(response).await;
+            assert_eq!(body["idle_queue_timeout_secs"], expected);
+
+            let queue_id: QueueId = serde_json::from_value(body["queue_id"].clone()).unwrap();
+            let mut queues = state.queues.lock().unwrap();
+            assert_eq!(
+                queues.by_id(11, &queue_id).unwrap().info().queue_timeout,
+                expected
+            );
+        }
+
+        // 18446744073709551616 is u64::MAX + 1.
+        for invalid in ["0", "-1", "\"invalid\"", "18446744073709551616"] {
+            let query = format!("dont_block=true&idle_queue_timeout={invalid}");
+            let error = serde_urlencoded::from_str::<GetEventsRequest>(&query).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "data did not match any variant of untagged enum IdleQueueTimeout",
+                "idle_queue_timeout={invalid}",
+            );
+        }
     }
 }
