@@ -148,7 +148,7 @@ async fn get_events_backend(
                 return Ok(bad_queue_id(&queue_id));
             };
 
-            let events = client.queue.peek_events(args.last_event_id);
+            let events = client.peek_events(args.last_event_id);
             if !events.is_empty() || args.dont_block {
                 // We're about to serialize the events to build the response. Holding the mutex
                 // any longer is unnecessary and blocks other tasks.
@@ -156,10 +156,10 @@ async fn get_events_backend(
                 return Ok(get_events_response(events, queue_id, None));
             }
 
-            if let Some(receiver) = client.queue.wait_for_events() {
+            if let Some(receiver) = client.wait_for_events() {
                 (queue_id, receiver)
             } else {
-                let events = client.queue.peek_events(args.last_event_id);
+                let events = client.peek_events(args.last_event_id);
                 drop(queues);
                 return Ok(get_events_response(events, queue_id, None));
             }
@@ -211,7 +211,7 @@ async fn get_events_backend(
                 let Some(client) = queues.by_id(user_profile_id, &queue_id) else {
                     return Ok(bad_queue_id(&queue_id));
                 };
-                client.queue.peek_events(args.last_event_id)
+                client.peek_events(args.last_event_id)
             } else {
                 vec![]
             }
@@ -358,7 +358,7 @@ mod tests {
         );
 
         let mut queues = state.queues.lock().unwrap();
-        let events = queues.by_id(11, &queue_id).unwrap().queue.peek_events(None);
+        let events = queues.by_id(11, &queue_id).unwrap().peek_events(None);
         assert_eq!(
             serde_json::to_value(events).unwrap(),
             json!([{"id": 0, "type": "alert_words", "alert_words": ["boq"]}]),
@@ -382,7 +382,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
         let mut queues = state.queues.lock().unwrap();
-        let events = queues.by_id(11, &queue_id).unwrap().queue.peek_events(None);
+        let events = queues.by_id(11, &queue_id).unwrap().peek_events(None);
         assert!(events.is_empty());
     }
 

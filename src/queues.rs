@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::collections::hash_map::{Entry, HashMap};
+use std::time::SystemTime;
 use tokio::sync::oneshot::{Receiver, Sender, channel};
 use uuid::Uuid;
 
@@ -26,14 +27,14 @@ pub struct ClientEventEntry {
     event: ClientEvent,
 }
 
-pub struct Queue {
+struct Queue {
     events: VecDeque<ClientEventEntry>,
     next_event_id: EventId,
     waiting_poll: Option<Sender<()>>,
 }
 
 impl Queue {
-    pub fn peek_events(&mut self, last_event_id: Option<EventId>) -> Vec<ClientEventEntry> {
+    fn peek_events(&mut self, last_event_id: Option<EventId>) -> Vec<ClientEventEntry> {
         self.waiting_poll.take();
         if let Some(last_event_id) = last_event_id {
             while let Some(event) = self.events.front() {
@@ -46,7 +47,7 @@ impl Queue {
         self.events.iter().cloned().collect()
     }
 
-    pub fn wait_for_events(&mut self) -> Option<Receiver<()>> {
+    fn wait_for_events(&mut self) -> Option<Receiver<()>> {
         self.events.is_empty().then(|| {
             let (sender, receiver) = channel();
             self.waiting_poll.replace(sender);
@@ -78,7 +79,8 @@ pub struct ClientInfo {
 pub struct Client {
     info: ClientInfo,
     pub queue_id: QueueId,
-    pub queue: Queue,
+    queue: Queue,
+    last_connection_time: SystemTime,
 }
 
 impl Client {
@@ -151,7 +153,25 @@ impl Client {
             event,
         });
         self.queue.next_event_id += 1;
-        self.queue.waiting_poll.take()
+
+        let waiting_poll = self.queue.waiting_poll.take();
+        if let Some(poll) = &waiting_poll
+            && !poll.is_closed()
+        {
+            // The client has an active longpoll, therefore still connected.
+            self.last_connection_time = SystemTime::now();
+        }
+        waiting_poll
+    }
+
+    pub fn peek_events(&mut self, last_event_id: Option<EventId>) -> Vec<ClientEventEntry> {
+        self.last_connection_time = SystemTime::now();
+        self.queue.peek_events(last_event_id)
+    }
+
+    pub fn wait_for_events(&mut self) -> Option<Receiver<()>> {
+        self.last_connection_time = SystemTime::now();
+        self.queue.wait_for_events()
     }
 }
 
@@ -198,6 +218,7 @@ impl Queues {
                 next_event_id: 0,
                 waiting_poll: None,
             },
+            last_connection_time: SystemTime::now(),
         }));
         assert!(
             self.clients_by_queue_id
