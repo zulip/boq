@@ -265,7 +265,7 @@ pub struct DeleteEventsRequest {
     queue_id: QueueId,
 }
 
-/// Handle `GET /json/events` and `GET /api/v1/events`.
+/// Handle `DELETE /json/events` and `DELETE /api/v1/events`.
 pub async fn delete_events(
     State(state): State<Arc<AppState>>,
     Extension(AuthContext { user_id, .. }): Extension<AuthContext>,
