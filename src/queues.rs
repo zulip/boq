@@ -260,17 +260,21 @@ impl Queues {
         self.realm_clients_all_streams.get(&realm_id)
     }
 
-    pub fn delete(&mut self, user_id: UserId, queue_id: QueueId) -> bool {
-        let Entry::Occupied(entry) = self.clients_by_queue_id.entry(queue_id) else {
+    pub fn delete_queue_for_user(&mut self, user_id: UserId, queue_id: QueueId) -> bool {
+        let Some(&client_key) = self.clients_by_queue_id.get(&queue_id) else {
             return false;
         };
-        let client_key = *entry.get();
-        let client = &self.clients[client_key.0];
-        if client.info.user_profile_id != user_id {
+        if self.clients[client_key.0].info.user_profile_id != user_id {
             return false;
         }
+        self.remove(client_key);
+        true
+    }
 
-        entry.remove();
+    fn remove(&mut self, client_key: ClientKey) -> Client {
+        let client = self.clients.remove(client_key.0);
+        self.clients_by_queue_id.remove(&client.queue_id);
+
         if let Entry::Occupied(mut entry) = self.user_clients.entry(client.info.user_profile_id) {
             let clients = entry.get_mut();
             if clients.remove(&client_key) && clients.is_empty() {
@@ -285,7 +289,6 @@ impl Queues {
                 entry.remove();
             }
         }
-        self.clients.remove(client_key.0);
-        true
+        client
     }
 }

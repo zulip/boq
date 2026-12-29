@@ -272,7 +272,7 @@ pub async fn delete_events(
     Form(args): Form<DeleteEventsRequest>,
 ) -> Response {
     let mut queues = state.queues.lock().unwrap();
-    if queues.delete(user_id, args.queue_id) {
+    if queues.delete_queue_for_user(user_id, args.queue_id) {
         json_success(()).into_response()
     } else {
         bad_queue_id(&args.queue_id)

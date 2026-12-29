@@ -1028,7 +1028,7 @@ pub struct CleanupQueueEvent {
 fn process_cleanup_queue_event(state: &AppState, event: CleanupQueueEvent, (user_id,): (UserId,)) {
     tracing::debug!("processing cleanup_queue event {event:?} {user_id:?}");
     let mut queues = state.queues.lock().unwrap();
-    if !queues.delete(user_id, event.queue_id) {
+    if !queues.delete_queue_for_user(user_id, event.queue_id) {
         tracing::info!(
             "Ignoring cleanup request for bad queue id {queue_id} ({user_id})",
             queue_id = event.queue_id,
