@@ -149,23 +149,26 @@ pub async fn run_consumer(
     state: Arc<AppState>,
 ) {
     let mut shutdown_rx = state.shutdown_rx.clone();
-    let reconnect_loop = async {
-        loop {
-            let consumer = connect_until_success("consumer", async || {
-                NoticeConsumer::connect(&rabbitmq_config, notify_queue_name.clone()).await
-            })
-            .await;
-            let Err(error) = consumer.consume_until_failure(Arc::clone(&state)).await;
-            tracing::error!(
-                "RabbitMQ consumer failed, reconnecting in {RECONNECT_DELAY:?}: {error:#}"
-            );
-            sleep(RECONNECT_DELAY).await;
-        }
-    };
     tokio::select! {
-        never = reconnect_loop => never,
-        () = shutdown_rx.wait() => ()
-    };
+        _ = consume_with_reconnects(&rabbitmq_config, &notify_queue_name, &state) => (),
+        () = shutdown_rx.wait() => (),
+    }
+}
+
+async fn consume_with_reconnects(
+    rabbitmq_config: &RabbitMQConfig,
+    notify_queue_name: &ShortString,
+    state: &Arc<AppState>,
+) -> ! {
+    loop {
+        let consumer = connect_until_success("consumer", async || {
+            NoticeConsumer::connect(rabbitmq_config, notify_queue_name.clone()).await
+        })
+        .await;
+        let Err(error) = consumer.consume_until_failure(Arc::clone(state)).await;
+        tracing::error!("RabbitMQ consumer failed, reconnecting in {RECONNECT_DELAY:?}: {error:#}");
+        sleep(RECONNECT_DELAY).await;
+    }
 }
 
 // TODO/boq: Take `impl AsyncFn() -> Result<T>` once rustc can prove that
