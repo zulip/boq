@@ -72,35 +72,39 @@ impl NotificationSender {
 
 pub async fn run_publisher(
     rabbitmq_config: RabbitMQConfig,
-    mut rx: mpsc::Receiver<Notification>,
+    rx: mpsc::Receiver<Notification>,
     mut shutdown_rx: shutdown::Receiver,
 ) {
-    let mut unpublished: Option<Notification> = None;
-    let reconnect_loop = async {
-        loop {
-            let rabbitmq_channel =
-                connect_until_success("publisher", async || connect(&rabbitmq_config).await).await;
-            let Err(publish_failed) =
-                publish_until_failure(&rabbitmq_channel, &mut rx, unpublished.take()).await
-            else {
-                return;
-            };
-
-            let PublishFailed {
-                notification,
-                error,
-            } = publish_failed;
-            unpublished = Some(notification);
-            tracing::error!(
-                "RabbitMQ publisher failed, reconnecting in {RECONNECT_DELAY:?}: {error:#}"
-            );
-            sleep(RECONNECT_DELAY).await;
-        }
-    };
     tokio::select! {
-        () = reconnect_loop => (),
-        () = shutdown_rx.wait() => ()
-    };
+        () = publish_with_reconnects(&rabbitmq_config, rx) => (),
+        () = shutdown_rx.wait() => (),
+    }
+}
+
+async fn publish_with_reconnects(
+    rabbitmq_config: &RabbitMQConfig,
+    mut rx: mpsc::Receiver<Notification>,
+) {
+    let mut unpublished: Option<Notification> = None;
+    loop {
+        let rabbitmq_channel =
+            connect_until_success("publisher", async || connect(rabbitmq_config).await).await;
+        let Err(publish_failed) =
+            publish_until_failure(&rabbitmq_channel, &mut rx, unpublished.take()).await
+        else {
+            return;
+        };
+
+        let PublishFailed {
+            notification,
+            error,
+        } = publish_failed;
+        unpublished = Some(notification);
+        tracing::error!(
+            "RabbitMQ publisher failed, reconnecting in {RECONNECT_DELAY:?}: {error:#}"
+        );
+        sleep(RECONNECT_DELAY).await;
+    }
 }
 
 async fn publish_until_failure(
