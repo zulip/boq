@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::collections::hash_map::{Entry, HashMap};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tokio::sync::oneshot::{Receiver, Sender, channel};
 use uuid::Uuid;
 
@@ -67,7 +67,7 @@ pub struct ClientInfo {
     pub slim_presence: bool,
     pub simplified_presence_events: bool,
     pub all_public_streams: bool,
-    pub queue_timeout: u32,
+    pub queue_timeout: Duration,
     pub narrow: Narrow,
     pub bulk_message_deletion: bool,
     pub stream_typing_notifications: bool,

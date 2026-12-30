@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::app_error::AppError;
 use crate::app_state::AppState;
@@ -24,10 +25,11 @@ use crate::queues::{ClientEventEntry, ClientInfo, QueueId};
 use crate::response::{ErrorCode, json_error, json_error_code, json_success};
 use crate::types::{RealmId, UserId};
 
-// Keep these in sync with zerver/tornado/event_queue.py.
-const DEFAULT_EVENT_QUEUE_TIMEOUT_SECS: u32 = 60 * 10;
-const MOBILE_EVENT_QUEUE_TIMEOUT_SECS: u32 = 12 * 60 * 60;
-const MAX_QUEUE_TIMEOUT_SECS: u32 = 7 * 24 * 60 * 60;
+// Keep these in sync with DEFAULT_EVENT_QUEUE_TIMEOUT_SECS and friends
+// in zerver/tornado/event_queue.py.
+const DEFAULT_EVENT_QUEUE_TIMEOUT: Duration = Duration::from_secs(60 * 10);
+const MOBILE_EVENT_QUEUE_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
+const MAX_QUEUE_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 type EventId = i64;
 
@@ -98,7 +100,7 @@ struct GetEventsResponse {
     events: Vec<ClientEventEntry>,
     queue_id: QueueId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    idle_queue_timeout_secs: Option<u32>,
+    idle_queue_timeout_secs: Option<u64>,
 }
 
 fn bad_queue_id(queue_id: &QueueId) -> Response {
@@ -115,14 +117,14 @@ fn bad_queue_id(queue_id: &QueueId) -> Response {
 fn get_events_response(
     events: Vec<ClientEventEntry>,
     queue_id: QueueId,
-    queue_timeout: Option<u32>,
+    queue_timeout: Option<Duration>,
 ) -> Response {
     (
         TypedHeader(headers::CacheControl::new().with_no_store().with_private()),
         json_success(GetEventsResponse {
             events,
             queue_id,
-            idle_queue_timeout_secs: queue_timeout,
+            idle_queue_timeout_secs: queue_timeout.map(|timeout| timeout.as_secs()),
         }),
     )
         .into_response()
@@ -166,13 +168,11 @@ async fn get_events_backend(
         } else if args.dont_block {
             let events = vec![];
             let queue_timeout = match args.idle_queue_timeout {
-                None => DEFAULT_EVENT_QUEUE_TIMEOUT_SECS,
-                Some(IdleQueueTimeout::Keyword(Keyword::Mobile)) => MOBILE_EVENT_QUEUE_TIMEOUT_SECS,
-                Some(IdleQueueTimeout::Secs(secs)) => {
-                    u32::try_from(secs.get()).unwrap_or(MAX_QUEUE_TIMEOUT_SECS)
-                }
+                None => DEFAULT_EVENT_QUEUE_TIMEOUT,
+                Some(IdleQueueTimeout::Keyword(Keyword::Mobile)) => MOBILE_EVENT_QUEUE_TIMEOUT,
+                Some(IdleQueueTimeout::Secs(secs)) => Duration::from_secs(secs.get()),
             }
-            .min(MAX_QUEUE_TIMEOUT_SECS);
+            .min(MAX_QUEUE_TIMEOUT);
 
             let info = ClientInfo {
                 user_profile_id,
@@ -392,13 +392,13 @@ mod tests {
 
         let u64_max = u64::MAX.to_string();
         let valid_cases = [
-            (None, DEFAULT_EVENT_QUEUE_TIMEOUT_SECS),
-            (Some("\"mobile\""), MOBILE_EVENT_QUEUE_TIMEOUT_SECS),
-            (Some("1"), 1),
-            (Some("3600"), 3600),
-            (Some("700000"), MAX_QUEUE_TIMEOUT_SECS),
-            (Some("10000000000"), MAX_QUEUE_TIMEOUT_SECS),
-            (Some(u64_max.as_str()), MAX_QUEUE_TIMEOUT_SECS),
+            (None, DEFAULT_EVENT_QUEUE_TIMEOUT),
+            (Some("\"mobile\""), MOBILE_EVENT_QUEUE_TIMEOUT),
+            (Some("1"), Duration::from_secs(1)),
+            (Some("3600"), Duration::from_secs(3600)),
+            (Some("700000"), MAX_QUEUE_TIMEOUT),
+            (Some("10000000000"), MAX_QUEUE_TIMEOUT),
+            (Some(u64_max.as_str()), MAX_QUEUE_TIMEOUT),
         ];
 
         for (raw_timeout, expected) in valid_cases {
@@ -413,7 +413,7 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK);
 
             let body = response_json(response).await;
-            assert_eq!(body["idle_queue_timeout_secs"], expected);
+            assert_eq!(body["idle_queue_timeout_secs"], expected.as_secs());
 
             let queue_id: QueueId = serde_json::from_value(body["queue_id"].clone()).unwrap();
             let mut queues = state.queues.lock().unwrap();

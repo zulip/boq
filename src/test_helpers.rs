@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Request;
@@ -66,7 +67,7 @@ pub fn make_client_info(user_profile_id: UserId) -> ClientInfo {
         slim_presence: false,
         simplified_presence_events: false,
         all_public_streams: false,
-        queue_timeout: 600,
+        queue_timeout: Duration::from_secs(600),
         narrow: vec![],
         bulk_message_deletion: false,
         stream_typing_notifications: false,
