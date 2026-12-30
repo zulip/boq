@@ -4,14 +4,20 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::collections::hash_map::{Entry, HashMap};
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::oneshot::{Receiver, Sender, channel};
+use tokio::time::sleep;
 use uuid::Uuid;
 
+use crate::app_state::AppState;
 use crate::narrow::{Narrow, matches_narrow};
 use crate::notice::{ClientEvent, SpecialClientEvent};
 use crate::types::RealmId;
 use crate::types::UserId;
+
+// How often to run the job for removing expired queues.
+const GC_INTERVAL: Duration = Duration::from_secs(60);
 
 pub type QueueId = Uuid;
 
@@ -173,6 +179,23 @@ impl Client {
         self.last_connection_time = SystemTime::now();
         self.queue.wait_for_events()
     }
+
+    fn is_expired(&self, now: SystemTime) -> bool {
+        let has_connected_poll = self
+            .queue
+            .waiting_poll
+            .as_ref()
+            .is_some_and(|poll| !poll.is_closed());
+        if has_connected_poll {
+            return false;
+        }
+
+        let idle_time = now
+            .duration_since(self.last_connection_time)
+            // If the clock moved backward, treat the queue as still valid (idle_time=0).
+            .unwrap_or_default();
+        idle_time >= self.info.queue_timeout
+    }
 }
 
 /// Wakes the polls that `Client::add_event` returned. Call this only after
@@ -290,5 +313,61 @@ impl Queues {
             }
         }
         client
+    }
+
+    fn remove_expired(&mut self, now: SystemTime) -> Vec<Client> {
+        let expired: Vec<ClientKey> = self
+            .clients
+            .iter()
+            .filter(|(_, client)| client.is_expired(now))
+            .map(|(key, _)| ClientKey(key))
+            .collect();
+
+        expired
+            .into_iter()
+            .map(|client_key| self.remove(client_key))
+            .collect()
+    }
+}
+
+fn gc_expired_queues(state: &AppState) {
+    let start = Instant::now();
+
+    let mut queues = state.queues.lock().unwrap();
+    let hold_start = Instant::now();
+    // Read the time under the lock, so no queue's last_connection_time
+    // can be later than it.
+    let now = SystemTime::now();
+
+    let expired = queues.remove_expired(now);
+    let remaining_count = queues.clients.len();
+    // Release the lock before dropping the removed queues, since freeing
+    // their buffered events can take a while.
+    drop(queues);
+    let free_start = Instant::now();
+
+    let expired_count = expired.len();
+    drop(expired);
+    let end = Instant::now();
+
+    let ms = |duration: Duration| duration.as_secs_f64() * 1e3;
+    tracing::info!(
+        "removed {expired_count} expired event queues in {:.3}ms \
+         (acquiring lock {:.3}ms, holding lock {:.3}ms, freeing {:.3}ms); \
+         {remaining_count} queues remain",
+        ms(end - start),
+        ms(hold_start - start),
+        ms(free_start - hold_start),
+        ms(end - free_start),
+    );
+}
+
+pub async fn run_gc(state: Arc<AppState>) {
+    let mut shutdown_rx = state.shutdown_rx.clone();
+    loop {
+        tokio::select! {
+            () = sleep(GC_INTERVAL) => gc_expired_queues(&state),
+            () = shutdown_rx.wait() => break,
+        }
     }
 }

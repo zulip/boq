@@ -33,7 +33,7 @@ use crate::app_server::AppServer;
 use crate::app_state::AppState;
 use crate::avatar::AvatarSettings;
 use crate::notification_sender::{NotificationSender, run_publisher};
-use crate::queues::Queues;
+use crate::queues::{Queues, run_gc};
 use crate::rabbitmq::{RABBITMQ_PORT, RabbitMQConfig, run_consumer};
 use crate::secrets::Secrets;
 
@@ -107,17 +107,23 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| "failed to start server")?;
 
-    let (publisher_result, consumer_result, server_result) = tokio::join!(
+    let (publisher_result, consumer_result, gc_result, server_result) = tokio::join!(
         tokio::spawn(run_publisher(
             publisher_config,
             rx,
             state.shutdown_rx.clone()
         )),
-        tokio::spawn(run_consumer(rabbitmq_config, notify_queue_name, state)),
+        tokio::spawn(run_consumer(
+            rabbitmq_config,
+            notify_queue_name,
+            Arc::clone(&state)
+        )),
+        tokio::spawn(run_gc(state)),
         tokio::spawn(shutdown_tx.on_error(server.run()))
     );
     publisher_result.with_context(|| "RabbitMQ publisher failed")?;
     consumer_result.with_context(|| "RabbitMQ consumer failed")?;
+    gc_result.with_context(|| "queue GC failed")?;
     server_result
         .with_context(|| "server failed")?
         .with_context(|| "server failed")?;
